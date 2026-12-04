@@ -18,7 +18,7 @@ use bevy_input_focus::{
     FocusCause, FocusedInput, InputFocus, InputFocusVisible,
 };
 use bevy_log::warn;
-use bevy_picking::events::PointerPress;
+use bevy_picking::events::{PointerClick, PointerPress};
 use bevy_reflect::Reflect;
 use bevy_time::DelayedCommandsExt;
 
@@ -60,6 +60,16 @@ fn modal_dialog_barrier_on_click(
         });
     } else if q_dialog.contains(ev.event_target()) {
         // Clicking on the dialog body does NOT close it - stop propagation.
+        ev.propagate(false);
+    }
+}
+
+fn modal_dialog_barrier_on_pointer_click(
+    mut ev: On<PointerClick>,
+    q_barrier: Query<(), With<ModalDialogBarrier>>,
+    q_dialog: Query<(), With<ModalDialog>>,
+) {
+    if q_barrier.contains(ev.event_target()) || q_dialog.contains(ev.event_target()) {
         ev.propagate(false);
     }
 }
@@ -136,6 +146,77 @@ impl Plugin for ModalDialogPlugin {
         app.add_observer(set_modal_dialog_tab_group_modal)
             .add_observer(modal_dialog_barrier_on_spawn)
             .add_observer(modal_dialog_barrier_on_click)
+            .add_observer(modal_dialog_barrier_on_pointer_click)
             .add_observer(modal_dialog_barrier_on_keypress);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy_ecs::{resource::Resource, system::ResMut};
+    use bevy_input::InputPlugin;
+    use bevy_input_focus::{tab_navigation::TabNavigationPlugin, InputFocusPlugin};
+    use bevy_math::Vec2;
+    use bevy_picking::{
+        backend::HitData,
+        events::Pointer,
+        pointer::{Location, PointerButton, PointerId},
+    };
+    use bevy_time::TimePlugin;
+    use bevy_window::{PrimaryWindow, Window, WindowRef};
+
+    #[derive(Resource, Default)]
+    struct OuterClicks(usize);
+
+    #[test]
+    fn barrier_and_dialog_stop_pointer_click_propagation() {
+        let mut app = App::new();
+        app.init_resource::<OuterClicks>();
+        app.add_plugins((
+            TimePlugin,
+            InputPlugin,
+            InputFocusPlugin,
+            TabNavigationPlugin,
+            ModalDialogPlugin,
+        ));
+
+        let window = app.world_mut().spawn((Window::default(), PrimaryWindow)).id();
+        let outer = app
+            .world_mut()
+            .spawn_empty()
+            .observe(|_ev: On<PointerClick>, mut clicks: ResMut<OuterClicks>| {
+                clicks.0 += 1;
+            })
+            .id();
+        let barrier = app
+            .world_mut()
+            .spawn((ModalDialogBarrier, ChildOf(outer)))
+            .id();
+        let dialog = app.world_mut().spawn((ModalDialog, ChildOf(barrier))).id();
+        let inner = app.world_mut().spawn(ChildOf(dialog)).id();
+        app.update();
+
+        let location = Location {
+            target: bevy_camera::NormalizedRenderTarget::Window(
+                WindowRef::Entity(window).normalize(Some(window)).unwrap(),
+            ),
+            position: Vec2::ZERO,
+        };
+        let click = |app: &mut App, entity| {
+            app.world_mut().trigger(PointerClick {
+                entity,
+                pointer: Pointer::new(PointerId::Mouse, location.clone()),
+                button: PointerButton::Primary,
+                hit: HitData::new(window, 0.0, None, None),
+                duration: core::time::Duration::from_millis(10),
+                count: 1,
+            });
+            app.update();
+        };
+
+        click(&mut app, inner);
+        click(&mut app, barrier);
+        assert_eq!(app.world().resource::<OuterClicks>().0, 0);
     }
 }
