@@ -26,8 +26,8 @@ use bevy_reflect::Reflect;
 ///
 /// In particular, this marker currently has no effect on the "click-to-focus" observer which
 /// lives in [`bevy_input_focus`], as that is a lower-level crate that this one depends on.
-#[derive(Component, Debug, Clone, Copy, Default, Reflect)]
-#[reflect(Component, Default, Clone)]
+#[derive(Component, Debug, Clone, Copy, Default, PartialEq, Eq, Reflect)]
+#[reflect(Component, Default, Clone, PartialEq)]
 pub struct InteractionDisabled;
 
 pub(crate) fn on_add_disabled(add: On<Add<InteractionDisabled>>, mut world: DeferredWorld) {
@@ -244,5 +244,14 @@ mod tests {
                 .is_expanded(),
             None
         );
+    }
+
+    #[test]
+    fn interaction_disabled_supports_equality_and_propagate() {
+        use bevy_app::{HierarchyPropagatePlugin, Propagate, Update};
+
+        assert_eq!(InteractionDisabled, InteractionDisabled);
+        let _plugin = HierarchyPropagatePlugin::<InteractionDisabled>::new(Update);
+        let _prop = Propagate(InteractionDisabled);
     }
 }
