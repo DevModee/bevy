@@ -5,7 +5,7 @@ use bevy_ecs::{
     hierarchy::Children,
     query::Changed,
     reflect::ReflectComponent,
-    system::{Commands, Query},
+    system::Query,
 };
 use bevy_reflect::{prelude::ReflectDefault, Reflect};
 use bevy_scene::prelude::*;
@@ -110,19 +110,15 @@ impl FeathersColorSwatch {
 
 fn update_swatch_color(
     q_swatch: Query<(&ColorSwatchValue, &Children), Changed<ColorSwatchValue>>,
-    mut commands: Commands,
+    mut q_bg: Query<&mut BackgroundColor>,
 ) {
     for (value, children) in q_swatch.iter() {
-        if let Some(first_child) = children.first() {
-            commands
-                .entity(*first_child)
-                .insert(BackgroundColor(value.0));
+        if let Some(mut bg) = children.first().and_then(|&c| q_bg.get_mut(c).ok()) {
+            bg.0 = value.0;
         }
 
-        if let Some(second_child) = children.get(1) {
-            commands
-                .entity(*second_child)
-                .insert(BackgroundColor(value.0.with_alpha(1.0)));
+        if let Some(mut bg) = children.get(1).and_then(|&c| q_bg.get_mut(c).ok()) {
+            bg.0 = value.0.with_alpha(1.0);
         }
     }
 }
@@ -133,5 +129,78 @@ pub struct ColorSwatchPlugin;
 impl Plugin for ColorSwatchPlugin {
     fn build(&self, app: &mut bevy_app::App) {
         app.add_systems(PostUpdate, update_swatch_color);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy_app::{App, PostUpdate, Update};
+    use bevy_ecs::{hierarchy::ChildOf, schedule::IntoScheduleConfigs, system::Commands};
+
+    #[test]
+    fn updates_child_background_colors() {
+        let mut app = App::new();
+        app.add_plugins(ColorSwatchPlugin);
+
+        let initial = Color::srgba(0.2, 0.4, 0.6, 0.5);
+        let swatch = app.world_mut().spawn(ColorSwatchValue(initial)).id();
+        let child0 = app
+            .world_mut()
+            .spawn((BackgroundColor(Color::BLACK), ChildOf(swatch)))
+            .id();
+        let child1 = app
+            .world_mut()
+            .spawn((BackgroundColor(Color::BLACK), ChildOf(swatch)))
+            .id();
+
+        app.update();
+        assert_eq!(app.world().get::<BackgroundColor>(child0).unwrap().0, initial);
+        assert_eq!(
+            app.world().get::<BackgroundColor>(child1).unwrap().0,
+            initial.with_alpha(1.0)
+        );
+
+        let next = Color::srgba(0.9, 0.1, 0.3, 0.25);
+        app.world_mut()
+            .entity_mut(swatch)
+            .get_mut::<ColorSwatchValue>()
+            .unwrap()
+            .0 = next;
+        app.update();
+
+        assert_eq!(app.world().get::<BackgroundColor>(child0).unwrap().0, next);
+        assert_eq!(
+            app.world().get::<BackgroundColor>(child1).unwrap().0,
+            next.with_alpha(1.0)
+        );
+    }
+
+    #[test]
+    fn does_not_panic_when_swatch_despawns_in_same_frame() {
+        let mut app = App::new();
+        app.add_plugins(ColorSwatchPlugin);
+
+        let swatch = app.world_mut().spawn(ColorSwatchValue(Color::BLACK)).id();
+        app.world_mut()
+            .spawn((BackgroundColor(Color::BLACK), ChildOf(swatch)));
+        app.world_mut()
+            .spawn((BackgroundColor(Color::BLACK), ChildOf(swatch)));
+
+        app.add_systems(Update, |mut q: Query<&mut ColorSwatchValue>| {
+            for mut val in &mut q {
+                val.0 = Color::WHITE;
+            }
+        });
+        app.add_systems(
+            PostUpdate,
+            (move |mut commands: Commands| {
+                commands.entity(swatch).try_despawn();
+            })
+            .before(update_swatch_color),
+        );
+
+        app.update();
+        assert!(app.world().get_entity(swatch).is_err());
     }
 }
